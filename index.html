@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Cache Deception — procédure &amp; démonstration</title>
+<meta name="description" content="Identification, exploitation en lab autorisé et remédiation de la faille Web Cache Deception. Travail universitaire.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23000'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='700' fill='%23aa88ff' text-anchor='middle'%3EW%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<canvas id="bg" aria-hidden="true"></canvas>
+
+<header class="site-header">
+  <a href="#top" class="brand">WCD<span>//</span></a>
+  <nav>
+    <a href="#principe">Principe</a>
+    <a href="#detection">Détection</a>
+    <a href="#exploitation">Exploitation</a>
+    <a href="#demo">Démo</a>
+    <a href="#impact">Impact</a>
+    <a href="#remediation">Remédiation</a>
+    <a href="#references">Réf.</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <!-- ===== HERO ===== -->
+  <section class="hero">
+    <div class="badge">Faille hors programme · démontrée en lab autorisé</div>
+    <h1>Web&nbsp;Cache<br><span class="accent">Deception</span></h1>
+    <p class="lead">
+      Tromper un cache partagé pour qu'il stocke la page privée d'une victime,
+      puis la relire sans aucune authentification. Du repérage à l'exploitation
+      jusqu'au correctif, sur un environnement de test isolé.
+    </p>
+    <div class="chips">
+      <span class="chip">CWE-524</span>
+      <span class="chip">OWASP WSTG · Caching</span>
+      <span class="chip">nginx + PHP-FPM</span>
+    </div>
+    <a href="#principe" class="scroll-cue">↓ dérouler</a>
+  </section>
+
+  <!-- ===== PRINCIPE ===== -->
+  <section id="principe">
+    <div class="sec-label">01 — Contexte &amp; principe</div>
+    <h2>Un cache et un serveur qui ne lisent pas l'URL pareil</h2>
+    <p>
+      Web Cache Deception (décrite par Omer Gil en 2017) exploite un désaccord entre deux
+      composants. Le <strong>cache</strong> (CDN, reverse-proxy) décide de stocker une réponse
+      souvent sur un critère simpliste — l'extension de l'URL (<code>.css</code>, <code>.js</code>,
+      <code>.png</code>). L'<strong>origine</strong>, elle, résout l'URL vers une ressource
+      dynamique. Quand les deux divergent, une page sensible atterrit dans un cache public.
+    </p>
+
+    <figure class="schema">
+      <svg viewBox="0 0 940 260" role="img" aria-label="Flux client, cache, origine, PHP-FPM">
+        <defs>
+          <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+            <path d="M0,0 L8,3 L0,6 Z" fill="#555"></path>
+          </marker>
+          <marker id="arrowa" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+            <path d="M0,0 L8,3 L0,6 Z" fill="#aa88ff"></path>
+          </marker>
+        </defs>
+        <text x="470" y="34" class="svg-flow" text-anchor="middle">GET /account/profile.css</text>
+        <line x1="70" y1="50" x2="880" y2="50" stroke="#aa88ff" stroke-dasharray="3 5" marker-end="url(#arrowa)"></line>
+
+        <g class="node">
+          <rect x="20" y="95" width="170" height="80" rx="10"></rect>
+          <text x="105" y="130" text-anchor="middle" class="svg-title">Client</text>
+          <text x="105" y="152" text-anchor="middle" class="svg-sub">victime / attaquant</text>
+        </g>
+        <g class="node danger">
+          <rect x="260" y="95" width="170" height="80" rx="10"></rect>
+          <text x="345" y="128" text-anchor="middle" class="svg-title">Cache (CDN)</text>
+          <text x="345" y="150" text-anchor="middle" class="svg-sub">stocke si « .css »</text>
+        </g>
+        <g class="node">
+          <rect x="510" y="95" width="170" height="80" rx="10"></rect>
+          <text x="595" y="130" text-anchor="middle" class="svg-title">Origine nginx</text>
+          <text x="595" y="152" text-anchor="middle" class="svg-sub">routing permissif</text>
+        </g>
+        <g class="node">
+          <rect x="760" y="95" width="160" height="80" rx="10"></rect>
+          <text x="840" y="130" text-anchor="middle" class="svg-title">PHP-FPM</text>
+          <text x="840" y="152" text-anchor="middle" class="svg-sub">page /account</text>
+        </g>
+
+        <line x1="190" y1="135" x2="258" y2="135" stroke="#555" stroke-width="1.5" marker-end="url(#arrow)"></line>
+        <line x1="430" y1="135" x2="508" y2="135" stroke="#555" stroke-width="1.5" marker-end="url(#arrow)"></line>
+        <line x1="680" y1="135" x2="758" y2="135" stroke="#555" stroke-width="1.5" marker-end="url(#arrow)"></line>
+        <text x="470" y="220" class="svg-flow back" text-anchor="middle">← page privée renvoyée… puis mise en cache</text>
+      </svg>
+    </figure>
+
+    <div class="callout">
+      <strong>Cadre légal.</strong> Tout est démontré sur un lab Docker isolé en réseau local,
+      aucune cible réelle. L'accès ou le maintien frauduleux dans un système tiers tombe sous
+      l'article 323-1 du code pénal. D'où le lab.
+    </div>
+  </section>
+
+  <!-- ===== DETECTION ===== -->
+  <section id="detection">
+    <div class="sec-label">02 — Détection</div>
+    <h2>Repérer le cache, puis sa règle</h2>
+    <p>
+      On confirme d'abord la présence d'un cache via les en-têtes de réponse, puis on identifie
+      sur quel critère il décide de stocker.
+    </p>
+    <pre class="code"><span class="c-com"># Présence d'un cache : HIT au 2e appel, en-tête Age qui grimpe</span>
+curl -sI https://cible/static/app.css | grep -iE 'x-cache|age|cf-cache|via'</pre>
+    <p>
+      Ensuite : requête de la page sensible « déguisée » en statique, <em>cache-buster</em>
+      (<code>?cb=rand</code>) pour comparer origine et cache, et analyse temporelle
+      (<code>curl -w "%{time_total}"</code> : un HIT répond plus vite qu'un MISS). Méthodo de
+      référence : OWASP WSTG, tests de mise en cache.
+    </p>
+    <div class="callout subtle">
+      <strong>Actualité.</strong> Sujet de recherche toujours actif : travaux 2024 sur la détection
+      de caches « cachés » vulnérables, et nouvelle primitive « Web Cache Overflow ».
+    </div>
+  </section>
+
+  <!-- ===== EXPLOITATION ===== -->
+  <section id="exploitation">
+    <div class="sec-label">03 — Exploitation (lab autorisé)</div>
+    <h2>À toi de jouer</h2>
+    <p>
+      Lab : un cache nginx devant une origine nginx + PHP-FPM. <strong>Tape les commandes</strong>
+      dans le terminal (ou clique une étape pour la pré-remplir), et regarde le navigateur de
+      l'attaquant à droite. <span class="muted">Astuce : tente l'étape 3 avant l'étape 2, tu verras
+      pourquoi l'ordre compte. Rien ne tourne vraiment, c'est une simulation.</span>
+    </p>
+
+    <div class="steps" id="steps"><!-- rempli par script.js --></div>
+
+    <div class="lab-stage">
+      <div class="win term">
+        <div class="win-bar"><i></i><i></i><i></i><span>attaquant@kali : ~/wcd-lab</span></div>
+        <div class="term-body" id="term"><div class="term-idle">// tape une commande ou clique une étape ci-dessus</div></div>
+        <form class="term-input" id="term-form" autocomplete="off">
+          <span class="ti-prompt">$</span>
+          <input id="term-cmd" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="curl -sI http://localhost:8080/assets/style.css …">
+          <button type="submit">Exécuter</button>
+        </form>
+      </div>
+
+      <div class="win browser" id="browser" data-empty="true">
+        <div class="win-bar browser-bar"><i></i><i></i><i></i>
+          <span class="url" id="browser-url">http://localhost:8080/</span>
+        </div>
+        <div class="browser-body" id="browser-body">
+          <p class="browser-hint">Le navigateur de l'attaquant (non connecté) affichera ici la page
+            privée volée, une fois le cache empoisonné.</p>
+        </div>
+      </div>
+    </div>
+    <button class="replay" id="replay" hidden>↺ réinitialiser</button>
+  </section>
+
+  <!-- ===== DEMO ===== -->
+  <section id="demo">
+    <div class="sec-label">04 — Preuve · démo réelle</div>
+    <h2>La même attaque, filmée sur le lab</h2>
+    <div class="video-wrap">
+      <video id="demo-video" controls muted playsinline preload="metadata" poster="assets/poster.png">
+        <source src="assets/demo.mp4" type="video/mp4">
+      </video>
+      <p class="video-fallback" id="video-fallback" hidden>La vidéo <code>assets/demo.mp4</code> se chargera ici.</p>
+    </div>
+    <div class="shots">
+      <figure><img src="assets/shot1.png" alt="Reconnaissance du cache" loading="lazy"><figcaption>Recon — le .css passe en HIT</figcaption></figure>
+      <figure><img src="assets/shot2.png" alt="Page privée mise en cache" loading="lazy"><figcaption>La page compte stockée par le cache</figcaption></figure>
+      <figure><img src="assets/shot3.png" alt="Donnees volees par l'attaquant" loading="lazy"><figcaption>L'attaquant relit les données sans cookie</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- ===== IMPACT ===== -->
+  <section id="impact">
+    <div class="sec-label">05 — Impact &amp; CVSS</div>
+    <h2>Fuite de données et jeton de session</h2>
+    <p>
+      Confidentialité cassée : données personnelles et jeton de session exposés. Avec le jeton →
+      rejeu de session → prise de contrôle de compte. Pas d'atteinte directe à l'intégrité ou la
+      disponibilité du serveur.
+    </p>
+    <div class="cvss">
+      <div class="cvss-score">5.3<span>Moyen</span></div>
+      <div class="cvss-vec">
+        <code>CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:N/A:N</code>
+        <p>
+          Argumentable à <strong>6.5</strong> si l'exploitation est fiable une fois la confusion
+          trouvée (<code>AC:L</code>), et plus haut si la page cachée fuit le jeton de session
+          (chaînage vers l'account takeover).
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== REMEDIATION ===== -->
+  <section id="remediation">
+    <div class="sec-label">06 — Remédiation</div>
+    <h2>Le cache doit respecter l'origine, pas l'extension</h2>
+    <div class="diff">
+      <div class="diff-col bad">
+        <div class="diff-head">✗ Config vulnérable</div>
+        <pre class="code">location ~* \.(css|js|png)$ {
+  proxy_pass http://origin;
+  proxy_cache wcd;
+  <span class="c-bad">proxy_ignore_headers
+    Set-Cookie Cache-Control;</span>
+}</pre>
+        <p>On cache par extension et on ignore ce que l'origine a dit (<code>no-store</code>, cookies).</p>
+      </div>
+      <div class="diff-col good">
+        <div class="diff-head">✓ Config corrigée</div>
+        <pre class="code">location /assets/ {
+  proxy_pass http://origin;
+  proxy_cache wcd;
+  <span class="c-good">proxy_no_cache $is_auth;
+  proxy_cache_bypass $is_auth;</span>
+}
+<span class="c-com"># le reste n'est jamais caché</span></pre>
+        <p>On ne cache que le vrai répertoire de statiques, par chemin, et jamais une requête authentifiée.</p>
+      </div>
+    </div>
+    <ul class="fixes">
+      <li><strong>Origine :</strong> pages privées en <code>Cache-Control: no-store</code>, respectées par le cache.</li>
+      <li><strong>Cache :</strong> décider sur le <code>Content-Type</code> de la réponse, jamais sur l'extension ; pas de cache si <code>Set-Cookie</code>.</li>
+      <li><strong>Routing strict :</strong> <code>/account/profile.css</code> doit renvoyer 404, pas la page.</li>
+      <li><strong>Défense en profondeur :</strong> statiques sur un domaine dédié, chemins normalisés des deux côtés.</li>
+    </ul>
+  </section>
+
+  <!-- ===== REFERENCES ===== -->
+  <section id="references">
+    <div class="sec-label">07 — Références</div>
+    <h2>Pour aller plus loin</h2>
+    <ul class="refs">
+      <li>Omer Gil — <em>Web Cache Deception Attack</em> (2017, découverte)</li>
+      <li><em>Cached and Confused: Web Cache Deception in the Wild</em> — USENIX Security 2020</li>
+      <li><em>Web Cache Deception Escalates!</em> — USENIX Security 2022</li>
+      <li>Travaux 2024 sur la détection des caches « cachés » vulnérables</li>
+      <li>PortSwigger Web Security Academy — topic Web Cache Deception (+ labs)</li>
+      <li>OWASP Web Security Testing Guide — tests de mise en cache</li>
+    </ul>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <p>Web Cache Deception — procédure &amp; démonstration · travail universitaire · <span class="accent">MorganSen</span></p>
+</footer>
+
+<script src="script.js"></script>
+</body>
+</html>
